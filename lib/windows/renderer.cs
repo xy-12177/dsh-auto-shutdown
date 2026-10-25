@@ -2,14 +2,16 @@ using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
+using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
+using System.Web.Script.Serialization;
 
-// Small per-pixel-alpha desktop greeting. The mascot is split at runtime into
-// a static body and a masked hand/cuff layer; only that layer rotates.
+// Small per-pixel-alpha desktop greeting rendered from a preprocessed RGBA atlas.
 public sealed class DshProgressForm : Form {
     [StructLayout(LayoutKind.Sequential)] private struct BlendFunction {
         public byte BlendOp, BlendFlags, SourceConstantAlpha, AlphaFormat;
@@ -31,18 +33,24 @@ public sealed class DshProgressForm : Form {
     [DllImport("gdi32.dll")] private static extern bool DeleteObject(IntPtr obj);
     [DllImport("gdi32.dll", SetLastError=true)] private static extern IntPtr CreateDIBSection(IntPtr dc, ref BitmapInfo info, uint usage, out IntPtr bits, IntPtr section, uint offset);
 
-    private const int CanvasWidth = 420, CanvasHeight = 370;
-    private const int MascotX = 126, MascotY = 43, MascotWidth = 280, MascotHeight = 318;
+    private const int CanvasWidth = 380, CanvasHeight = 330;
+    private const int MascotX = 100, MascotY = 28, MascotWidth = 266, MascotHeight = 300;
     private readonly float _scale;
     private readonly bool _dark;
-    private readonly Bitmap _mascot, _body, _waveLayer, _frame;
+    private readonly Bitmap _animationAtlas, _frame;
+    private readonly int _frameWidth, _frameHeight, _frameColumns, _frameCount;
+    private readonly double _framesPerSecond;
+    private readonly Stopwatch _animationClock = new Stopwatch();
     private readonly Graphics _frameGraphics;
-    private readonly Font _bubbleFont;
+    private readonly Bitmap _bubbleArt;
     private readonly System.Windows.Forms.Timer _animation;
-    private readonly DateTime _animationStart = DateTime.UtcNow;
     private readonly IntPtr _memoryDc, _dib, _dibBits, _previousObject;
     private bool _nativeReady;
     private bool _resourcesReleased;
+    private bool _closing;
+    private long _closingStartedMs = -1;
+    private Point _anchorLocation;
+    private bool _anchorLocationReady;
     private string _title, _stage;
     private int _shown;
     private readonly Color _bubbleFill, _bubbleEdge, _bubbleInk;
@@ -56,15 +64,15 @@ public sealed class DshProgressForm : Form {
         object theme = null;
         try { theme = Microsoft.Win32.Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "AppsUseLightTheme", 1); } catch { }
         _dark = theme is int && (int)theme == 0;
-        _bubbleFill = _dark ? Color.FromArgb(34, 39, 53) : Color.FromArgb(250, 253, 255);
-        _bubbleEdge = _dark ? Color.FromArgb(119, 170, 247) : Color.FromArgb(112, 164, 246);
-        _bubbleInk = _dark ? Color.FromArgb(234, 241, 255) : Color.FromArgb(49, 76, 132);
+        _bubbleFill = _dark ? Color.FromArgb(244, 35, 39, 48) : Color.FromArgb(246, 255, 255, 255);
+        _bubbleEdge = _dark ? Color.FromArgb(58, 174, 190, 218) : Color.FromArgb(52, 100, 126, 165);
+        _bubbleInk = _dark ? Color.FromArgb(235, 225, 231, 241) : Color.FromArgb(230, 63, 77, 96);
         using (Graphics screen = Graphics.FromHwnd(IntPtr.Zero)) { _scale = screen.DpiX / 96f; }
 
-        _mascot = LoadImage(mascotPath);
-        if (_mascot == null) throw new FileNotFoundException("The goodbye mascot image could not be loaded.", mascotPath);
-        _body = BuildBody(_mascot);
-        _waveLayer = BuildWaveLayer(_mascot);
+        AnimationAsset asset = LoadAnimationAsset(mascotPath);
+        _animationAtlas = asset.Atlas;
+        _frameWidth = asset.FrameWidth; _frameHeight = asset.FrameHeight;
+        _frameColumns = asset.Columns; _frameCount = asset.FrameCount; _framesPerSecond = asset.FramesPerSecond;
         ClientSize = new Size(S(CanvasWidth), S(CanvasHeight));
         Text = _title;
         FormBorderStyle = FormBorderStyle.None;
@@ -79,7 +87,7 @@ public sealed class DshProgressForm : Form {
         _frameGraphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
         _frameGraphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
         _frameGraphics.CompositingQuality = CompositingQuality.HighQuality;
-        _bubbleFont = new Font("Microsoft YaHei UI", S(25), FontStyle.Bold, GraphicsUnit.Pixel);
+        _bubbleArt = BuildBubbleArtwork();
 
         _memoryDc = CreateCompatibleDC(IntPtr.Zero);
         if (_memoryDc == IntPtr.Zero) throw new InvalidOperationException("Could not create layered-window memory DC.");
@@ -93,8 +101,12 @@ public sealed class DshProgressForm : Form {
 
         _animation = new System.Windows.Forms.Timer();
         _animation.Interval = 50; // 20 fps; all scene elements are cached.
-        _animation.Tick += delegate { UpdateLayeredFrame(CurrentWaveAngle()); };
-        Shown += delegate { UpdateLayeredFrame(CurrentWaveAngle()); _animation.Start(); };
+        _animation.Tick += delegate {
+            UpdateLayeredFrame(CurrentFrameIndex(), false);
+            if (_closing && _closingStartedMs >= 0 && _animationClock.ElapsedMilliseconds - _closingStartedMs >= 960)
+                _animation.Stop();
+        };
+        Shown += delegate { _animationClock.Start(); UpdateLayeredFrame(CurrentFrameIndex(), false); _animation.Start(); };
     }
 
     private int S(float value) { return (int)Math.Round(value * _scale); }
@@ -116,110 +128,168 @@ public sealed class DshProgressForm : Form {
         }
     }
 
-    // This contour severs the open hand and its ruffled cuff at the wrist.
-    // Coordinates are in the source illustration's 1178 x 1335 pixel space.
-    private static GraphicsPath WaveMask(int width, int height) {
-        PointF[] source = new PointF[] {
-            new PointF(205,574), new PointF(212,565), new PointF(214,550), new PointF(225,540),
-            new PointF(228,529), new PointF(241,529), new PointF(248,539), new PointF(259,527),
-            new PointF(272,534), new PointF(282,548), new PointF(294,557), new PointF(307,570),
-            new PointF(321,582), new PointF(333,596), new PointF(335,610), new PointF(328,623),
-            new PointF(316,631), new PointF(308,642), new PointF(300,653), new PointF(287,660),
-            new PointF(273,655), new PointF(260,646), new PointF(249,637), new PointF(239,626),
-            new PointF(229,615), new PointF(220,602), new PointF(211,590)
-        };
-        float sx = width / 1178f, sy = height / 1335f;
-        PointF[] scaled = new PointF[source.Length];
-        for (int i=0;i<source.Length;i++) scaled[i] = new PointF(source[i].X*sx, source[i].Y*sy);
-        GraphicsPath path = new GraphicsPath(); path.AddPolygon(scaled); return path;
+    private sealed class AnimationAsset {
+        public Bitmap Atlas; public int FrameWidth, FrameHeight, Columns, FrameCount; public double FramesPerSecond;
     }
-
-    private static Bitmap BuildBody(Bitmap source) {
-        Bitmap body = new Bitmap(source.Width, source.Height, PixelFormat.Format32bppPArgb);
-        using (Graphics g = Graphics.FromImage(body)) {
-            g.CompositingMode = CompositingMode.SourceCopy;
-            g.DrawImageUnscaled(source, 0, 0);
-            using (GraphicsPath mask = WaveMask(source.Width, source.Height))
-            using (SolidBrush clear = new SolidBrush(Color.Transparent)) {
-                g.SmoothingMode = SmoothingMode.AntiAlias;
-                g.FillPath(clear, mask);
-            }
+    private static int ManifestInt(Dictionary<string, object> data, string key) {
+        object value;
+        if (!data.TryGetValue(key, out value)) throw new InvalidDataException("Animation manifest is missing " + key + ".");
+        return Convert.ToInt32(value, System.Globalization.CultureInfo.InvariantCulture);
+    }
+    private static double ManifestDouble(Dictionary<string, object> data, string key) {
+        object value;
+        if (!data.TryGetValue(key, out value)) throw new InvalidDataException("Animation manifest is missing " + key + ".");
+        return Convert.ToDouble(value, System.Globalization.CultureInfo.InvariantCulture);
+    }
+    private static AnimationAsset LoadAnimationAsset(string manifestPath) {
+        if (String.IsNullOrEmpty(manifestPath) || !File.Exists(manifestPath))
+            throw new FileNotFoundException("The goodbye animation manifest could not be found.", manifestPath);
+        JavaScriptSerializer serializer = new JavaScriptSerializer();
+        Dictionary<string, object> data = serializer.Deserialize<Dictionary<string, object>>(File.ReadAllText(manifestPath));
+        if (data == null) throw new InvalidDataException("The goodbye animation manifest is empty.");
+        int version = ManifestInt(data, "version");
+        int frameWidth = ManifestInt(data, "frameWidth"), frameHeight = ManifestInt(data, "frameHeight");
+        int columns = ManifestInt(data, "columns"), frameCount = ManifestInt(data, "frameCount");
+        double fps = ManifestDouble(data, "framesPerSecond");
+        object atlasValue;
+        if (!data.TryGetValue("atlas", out atlasValue) || !(atlasValue is string)) throw new InvalidDataException("Animation manifest has no atlas filename.");
+        string atlasName = (string)atlasValue;
+        if (version != 1 || frameWidth < 1 || frameWidth > 2048 || frameHeight < 1 || frameHeight > 2048 ||
+            columns < 1 || columns > 64 || frameCount < 1 || frameCount > 240 ||
+            Double.IsNaN(fps) || Double.IsInfinity(fps) || fps <= 0 || fps > 60)
+            throw new InvalidDataException("Animation manifest values are outside supported bounds.");
+        if (Path.IsPathRooted(atlasName) || !String.Equals(Path.GetFileName(atlasName), atlasName, StringComparison.Ordinal) ||
+            String.IsNullOrWhiteSpace(atlasName) || !String.Equals(Path.GetExtension(atlasName), ".png", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("Animation atlas must be a PNG filename in the manifest directory.");
+        string atlasPath = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(manifestPath)) ?? "", atlasName);
+        Bitmap atlas = LoadImage(atlasPath);
+        if (atlas == null) throw new FileNotFoundException("The goodbye animation atlas could not be loaded.", atlasPath);
+        int rows = (frameCount + columns - 1) / columns;
+        if (atlas.Width != frameWidth * columns || atlas.Height != frameHeight * rows) {
+            atlas.Dispose();
+            throw new InvalidDataException("Animation atlas dimensions do not match manifest frame geometry.");
         }
-        return body;
+        return new AnimationAsset { Atlas=atlas, FrameWidth=frameWidth, FrameHeight=frameHeight, Columns=columns, FrameCount=frameCount, FramesPerSecond=fps };
+    }
+    private int CurrentFrameIndex() {
+        if (!_animationClock.IsRunning) return 0;
+        long frame = (long)Math.Floor(_animationClock.Elapsed.TotalSeconds * _framesPerSecond);
+        return (int)(frame % _frameCount);
     }
 
-    private static Bitmap BuildWaveLayer(Bitmap source) {
-        Bitmap layer = new Bitmap(source.Width, source.Height, PixelFormat.Format32bppPArgb);
-        using (Graphics g = Graphics.FromImage(layer)) {
-            g.Clear(Color.Transparent);
+    private GraphicsPath CreateBubblePath(float x, float y) {
+        float w=S(110), h=S(50), r=S(19);
+        GraphicsPath path = new GraphicsPath();
+        path.StartFigure();
+        path.AddArc(x, y, r*2, r*2, 180, 90);
+        path.AddLine(x+r, y, x+w-r, y);
+        path.AddArc(x+w-r*2, y, r*2, r*2, 270, 90);
+        path.AddLine(x+w, y+r, x+w, y+h-r);
+        path.AddArc(x+w-r*2, y+h-r*2, r*2, r*2, 0, 72);
+        path.AddBezier(x+w-r*0.3f, y+h-r*0.15f, S(147), S(154), S(157), S(160), S(164), S(163));
+        path.AddBezier(S(164), S(163), S(154), S(160), S(144), S(151), x+w-S(22), y+h-S(4));
+        path.AddLine(x+w-S(22), y+h-S(4), x+r, y+h);
+        path.AddArc(x, y+h-r*2, r*2, r*2, 90, 90);
+        path.AddLine(x, y+h-r, x, y+r);
+        path.CloseFigure();
+        return path;
+    }
+
+    private Bitmap BuildBubbleArtwork() {
+        Bitmap art = new Bitmap(S(CanvasWidth), S(CanvasHeight), PixelFormat.Format32bppPArgb);
+        using (Graphics g = Graphics.FromImage(art)) {
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            using (GraphicsPath mask = WaveMask(source.Width, source.Height)) {
-                g.SetClip(mask);
-                g.DrawImageUnscaled(source, 0, 0);
-                g.ResetClip();
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            g.Clear(Color.Transparent);
+            float x=S(30), y=S(104);
+            using (GraphicsPath path = CreateBubblePath(x, y)) {
+                using (GraphicsPath shadow3 = (GraphicsPath)path.Clone())
+                using (GraphicsPath shadow2 = (GraphicsPath)path.Clone())
+                using (GraphicsPath shadow1 = (GraphicsPath)path.Clone())
+                using (SolidBrush shade3 = new SolidBrush(Color.FromArgb(_dark ? 9 : 7, 18, 30, 48)))
+                using (SolidBrush shade2 = new SolidBrush(Color.FromArgb(_dark ? 13 : 10, 18, 30, 48)))
+                using (SolidBrush shade1 = new SolidBrush(Color.FromArgb(_dark ? 17 : 13, 18, 30, 48))) {
+                    using (Matrix m = new Matrix()) { m.Translate(0, S(3)); shadow3.Transform(m); }
+                    using (Matrix m = new Matrix()) { m.Translate(0, S(2)); shadow2.Transform(m); }
+                    using (Matrix m = new Matrix()) { m.Translate(0, S(1)); shadow1.Transform(m); }
+                    g.FillPath(shade3, shadow3); g.FillPath(shade2, shadow2); g.FillPath(shade1, shadow1);
+                }
+                using (SolidBrush fill = new SolidBrush(_bubbleFill))
+                using (Pen edge = new Pen(_bubbleEdge, Math.Max(1f, S(0.85f)))) {
+                    edge.LineJoin = LineJoin.Round; edge.StartCap = LineCap.Round; edge.EndCap = LineCap.Round;
+                    g.FillPath(fill, path); g.DrawPath(edge, path);
+                }
+            }
+            using (Font font = new Font("Microsoft YaHei UI", S(20.5f), FontStyle.Regular, GraphicsUnit.Pixel))
+            using (SolidBrush ink = new SolidBrush(_bubbleInk))
+            using (StringFormat format = new StringFormat()) {
+                format.Alignment = StringAlignment.Center; format.LineAlignment = StringAlignment.Center;
+                g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+                g.DrawString("再见", font, ink, new RectangleF(S(34), S(108), S(102), S(42)), format);
             }
         }
-        return layer;
+        return art;
     }
 
-    private float CurrentWaveAngle() {
-        double t = (DateTime.UtcNow - _animationStart).TotalMilliseconds / 1000.0;
-        return (float)(16.0 * Math.Sin(t * Math.PI * 2.0 / 0.8));
-    }
-
-    private void DrawBubble(Graphics g) {
-        float x=S(18), y=S(28), w=S(150), h=S(82), radius=S(23);
-        using (GraphicsPath shape = new GraphicsPath()) {
-            shape.StartFigure();
-            shape.AddArc(x, y, radius, radius, 180, 90);
-            shape.AddLine(x+radius/2, y, x+w-radius/2, y);
-            shape.AddArc(x+w-radius, y, radius, radius, 270, 90);
-            shape.AddLine(x+w, y+radius/2, x+w, y+h-radius/2);
-            shape.AddArc(x+w-radius, y+h-radius, radius, radius, 0, 90);
-            shape.AddLine(x+w-radius/2, y+h, x+w-S(26), y+h);
-            shape.AddLine(x+w-S(26), y+h, S(212), S(156));
-            shape.AddLine(S(212), S(156), x+w-S(55), y+h);
-            shape.AddLine(x+w-S(55), y+h, x+radius/2, y+h);
-            shape.AddArc(x, y+h-radius, radius, radius, 90, 90);
-            shape.AddLine(x, y+h-radius/2, x, y+radius/2);
-            shape.CloseFigure();
-            using (SolidBrush fill = new SolidBrush(_bubbleFill))
-            using (Pen edge = new Pen(_bubbleEdge, Math.Max(1f, S(1.6f)))) {
-                edge.LineJoin = LineJoin.Round;
-                g.FillPath(fill, shape);
-                g.DrawPath(edge, shape);
-            }
-        }
-        using (SolidBrush ink = new SolidBrush(_bubbleInk)) {
-            StringFormat format = new StringFormat(); format.Alignment = StringAlignment.Center; format.LineAlignment = StringAlignment.Center;
-            g.DrawString("再见", _bubbleFont, ink, new RectangleF(S(28), S(39), S(130), S(53)), format);
-            format.Dispose();
-        }
-    }
-
-    private void RenderScene(float waveDegrees) {
+    private void RenderScene(int frameIndex) {
         _frameGraphics.Clear(Color.Transparent);
         Rectangle mascotRect = new Rectangle(S(MascotX), S(MascotY), S(MascotWidth), S(MascotHeight));
-        _frameGraphics.DrawImage(_body, mascotRect);
-        float pivotX = mascotRect.X + mascotRect.Width * (285f / 1178f);
-        float pivotY = mascotRect.Y + mascotRect.Height * (635f / 1335f);
-        GraphicsState saved = _frameGraphics.Save();
-        _frameGraphics.TranslateTransform(pivotX, pivotY);
-        _frameGraphics.RotateTransform(waveDegrees);
-        _frameGraphics.TranslateTransform(-pivotX, -pivotY);
-        _frameGraphics.DrawImage(_waveLayer, mascotRect);
-        _frameGraphics.Restore(saved);
-        DrawBubble(_frameGraphics);
+        int index = Math.Max(0, Math.Min(_frameCount - 1, frameIndex));
+        Rectangle source = new Rectangle((index % _frameColumns) * _frameWidth,
+            (index / _frameColumns) * _frameHeight, _frameWidth, _frameHeight);
+        _frameGraphics.DrawImage(_animationAtlas, mascotRect, source, GraphicsUnit.Pixel);
+        _frameGraphics.DrawImageUnscaled(_bubbleArt, 0, 0);
     }
 
-    public void ExportFrameForTesting(string path, float waveDegrees) {
-        RenderScene(waveDegrees);
+    public void ExportFrameForTesting(string path, int frameIndex, bool fullyVisible) {
+        RenderScene(frameIndex);
+        if (!fullyVisible) {
+            float offset;
+            float opacity = CurrentOpacity(out offset);
+            BitmapData data = _frame.LockBits(new Rectangle(0,0,_frame.Width,_frame.Height), ImageLockMode.ReadWrite, PixelFormat.Format32bppPArgb);
+            try {
+                byte[] row = new byte[_frame.Width*4];
+                for (int y=0;y<_frame.Height;y++) {
+                    IntPtr rowPtr = IntPtr.Add(data.Scan0,y*data.Stride); Marshal.Copy(rowPtr,row,0,row.Length);
+                    for (int x=0;x<row.Length;x++) row[x]=(byte)Math.Max(0,Math.Min(255,(int)Math.Round(row[x]*opacity)));
+                    Marshal.Copy(row,0,rowPtr,row.Length);
+                }
+            } finally { _frame.UnlockBits(data); }
+        }
         _frame.Save(path, ImageFormat.Png);
     }
 
-    private void UpdateLayeredFrame(float waveDegrees) {
+    public void ExportFrameForTesting(string path, int frameIndex) { ExportFrameForTesting(path, frameIndex, true); }
+
+    private static float ComputeTransition(double elapsed, double closingStartedMs, out float verticalOffset) {
+        float enter = (float)Math.Max(0.0, Math.Min(1.0, elapsed / 200.0));
+        enter = enter * enter * (3f - 2f * enter);
+        // Keep the first shown frame faintly visible so READY never precedes
+        // an actually visible HWND; the remaining opacity eases in over 200ms.
+        float opacity = 0.12f + 0.88f * enter;
+        verticalOffset = 6f * (1f - enter);
+        if (closingStartedMs >= 0) {
+            double sinceClose = elapsed - closingStartedMs;
+            float leave = (float)Math.Max(0.0, Math.Min(1.0, (sinceClose - 680.0) / 230.0));
+            leave = leave * leave * (3f - 2f * leave);
+            opacity = Math.Min(opacity, 1f - leave);
+            verticalOffset -= 4f * leave;
+        }
+        return opacity;
+    }
+    public static float GetTransitionForTesting(double elapsedMs, double closingStartedMs, out float verticalOffset) {
+        return ComputeTransition(elapsedMs, closingStartedMs, out verticalOffset);
+    }
+    private float CurrentOpacity(out float verticalOffset) {
+        double elapsed = _animationClock.IsRunning ? _animationClock.Elapsed.TotalMilliseconds : 0;
+        return ComputeTransition(elapsed, _closing ? _closingStartedMs : -1, out verticalOffset);
+    }
+
+    private void UpdateLayeredFrame(int frameIndex, bool fullyVisible) {
         if (!IsHandleCreated || IsDisposed) return;
-        RenderScene(waveDegrees);
+        float verticalOffset = 0f;
+        float opacity = fullyVisible ? 1f : CurrentOpacity(out verticalOffset);
+        RenderScene(frameIndex);
         BitmapData data = _frame.LockBits(new Rectangle(0, 0, _frame.Width, _frame.Height), ImageLockMode.ReadOnly, PixelFormat.Format32bppPArgb);
         try {
             byte[] row = new byte[_frame.Width * 4];
@@ -231,9 +301,11 @@ public sealed class DshProgressForm : Form {
         } finally { _frame.UnlockBits(data); }
         IntPtr screen = GetDC(IntPtr.Zero);
         try {
-            PointNative destination = new PointNative(Left, Top), source = new PointNative(0, 0);
+            int anchorX = _anchorLocationReady ? _anchorLocation.X : Left;
+            int anchorY = _anchorLocationReady ? _anchorLocation.Y : Top;
+            PointNative destination = new PointNative(anchorX, anchorY + S(verticalOffset)), source = new PointNative(0, 0);
             SizeNative size = new SizeNative(_frame.Width, _frame.Height);
-            BlendFunction blend = new BlendFunction(); blend.BlendOp=0; blend.BlendFlags=0; blend.SourceConstantAlpha=255; blend.AlphaFormat=1;
+            BlendFunction blend = new BlendFunction(); blend.BlendOp=0; blend.BlendFlags=0; blend.SourceConstantAlpha=(byte)Math.Max(0, Math.Min(255, (int)Math.Round(opacity*255f))); blend.AlphaFormat=1;
             _nativeReady = UpdateLayeredWindow(Handle, screen, ref destination, ref size, _memoryDc, ref source, 0, ref blend, 2);
             if (!_nativeReady) throw new InvalidOperationException("UpdateLayeredWindow failed: " + Marshal.GetLastWin32Error());
         } finally { ReleaseDC(IntPtr.Zero, screen); }
@@ -243,7 +315,8 @@ public sealed class DshProgressForm : Form {
         base.OnLoad(e);
         Rectangle area = Screen.FromPoint(Cursor.Position).WorkingArea;
         Location = new Point(area.X + (area.Width-Width)/2, area.Y + (area.Height-Height)/2);
-        UpdateLayeredFrame(CurrentWaveAngle());
+        _anchorLocation = Location; _anchorLocationReady = true;
+        UpdateLayeredFrame(CurrentFrameIndex(), false);
     }
     protected override void OnPaintBackground(PaintEventArgs e) { }
     protected override void OnPaint(PaintEventArgs e) { }
@@ -251,6 +324,10 @@ public sealed class DshProgressForm : Form {
     public void SetProgress(int percent, string stage) {
         _shown = Math.Max(0, Math.Min(100, percent));
         _stage = stage ?? "";
+        if (_shown >= 100 && !_closing) {
+            _closing = true;
+            _closingStartedMs = _animationClock.IsRunning ? (long)_animationClock.Elapsed.TotalMilliseconds : 0;
+        }
         // Keep lifecycle/test state observable through the HWND title only.
         Text = _stage;
     }
@@ -261,10 +338,8 @@ public sealed class DshProgressForm : Form {
             if (_animation != null) { _animation.Stop(); _animation.Dispose(); }
             if (_frameGraphics != null) _frameGraphics.Dispose();
             if (_frame != null) _frame.Dispose();
-            if (_body != null) _body.Dispose();
-            if (_waveLayer != null) _waveLayer.Dispose();
-            if (_mascot != null) _mascot.Dispose();
-            if (_bubbleFont != null) _bubbleFont.Dispose();
+            if (_animationAtlas != null) _animationAtlas.Dispose();
+            if (_bubbleArt != null) _bubbleArt.Dispose();
             if (_memoryDc != IntPtr.Zero) {
                 if (_previousObject != IntPtr.Zero) SelectObject(_memoryDc, _previousObject);
                 if (_dib != IntPtr.Zero) DeleteObject(_dib);
@@ -286,10 +361,10 @@ public static class DshProgress {
     public static Task<string> ReadCommandAsync() { return Task.Factory.StartNew<string>(() => Console.In.ReadLine()); }
 
     public static bool Show(string title, string stage, string logoPath) {
-        return Show(title, stage, logoPath, Path.Combine(Path.GetDirectoryName(logoPath) ?? "", "whale-maid-goodbye.png"), true);
+        return Show(title, stage, logoPath, Path.Combine(Path.GetDirectoryName(logoPath) ?? "", "video-goodbye", "animation.json"), true);
     }
     public static bool Show(string title, string stage, string logoPath, bool staticMascot) {
-        return Show(title, stage, logoPath, Path.Combine(Path.GetDirectoryName(logoPath) ?? "", "whale-maid-goodbye.png"), true);
+        return Show(title, stage, logoPath, Path.Combine(Path.GetDirectoryName(logoPath) ?? "", "video-goodbye", "animation.json"), true);
     }
     public static bool Show(string title, string stage, string logoPath, string mascotPath, bool staticMascot) {
         lock (_lock) {

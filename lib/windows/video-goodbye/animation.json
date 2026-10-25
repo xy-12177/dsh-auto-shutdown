@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "frameWidth": 320,
+  "frameHeight": 360,
+  "columns": 8,
+  "frameCount": 54,
+  "framesPerSecond": 24.0,
+  "atlas": "atlas.png",
+  "source": {
+    "filename": "生成Q版蓝发小女仆绿幕循环动画.mp4",
+    "sha256": "b87e0d095c1530ed4481a4670c0fcfae799bd4b7284c0b05bd459728663e8557",
+    "width": 960,
+    "height": 720,
+    "frames": 145,
+    "startFrame": 16,
+    "endFrameInclusive": 43,
+    "playback": "forward-reverse",
+    "initialSourceFrame": 20,
+    "loopPhaseOffset": 4,
+    "portraitCrop": [
+      275,
+      55,
+      800,
+      505
+    ],
+    "lowerEdgeFeatherPixels": 24,
+    "lowerEdgeSideLiftPixels": 16,
+    "lowerEdgeShape": "shallow-arc"
+  },
+  "processing": {
+    "model": "SkyTNT/anime-segmentation isnetis.onnx",
+    "modelSha256": "f15622d853e8260172812b657053460e20806f04b9e05147d49af7bed31a6e99",
+    "modelUrl": "https://huggingface.co/skytnt/anime-seg/blob/main/isnetis.onnx"
+  }
+}

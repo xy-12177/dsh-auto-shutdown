@@ -1,6 +1,12 @@
+[CmdletBinding()]
+param([switch]$KeepFrames)
+
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
+Add-Type -AssemblyName System.Web.Extensions
+$webExtensionsPath = ([AppDomain]::CurrentDomain.GetAssemblies() | Where-Object { $_.GetName().Name -eq 'System.Web.Extensions' } | Select-Object -First 1).Location
+if (-not $webExtensionsPath) { throw 'Could not resolve the loaded System.Web.Extensions assembly path.' }
 
 $rendererPath = Join-Path $PSScriptRoot '..\..\lib\windows\renderer.cs'
 $assetRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..\lib\windows')).Path
@@ -18,24 +24,39 @@ public static class DshRendererVisualQaConfig { public static bool Dark; public 
 '@
 $qaDriver = @'
 public static class DshRendererVisualQaDriver {
-    public static void Render(bool dark, float scale, string mascot, string output, float angle) {
+    public static void ValidateTransitions() {
+        float offset;
+        float start=DshRendererVisualQaForm_Eval.GetTransitionForTesting(0,-1,out offset);
+        if (Math.Abs(start-0.12f)>0.01f || Math.Abs(offset-6f)>0.1f) throw new InvalidOperationException("Entrance must start faint and six logical pixels low.");
+        float middle=DshRendererVisualQaForm_Eval.GetTransitionForTesting(100,-1,out offset);
+        if (Math.Abs(middle-0.56f)>0.02f || Math.Abs(offset-3f)>0.1f) throw new InvalidOperationException("Entrance midpoint easing is incorrect.");
+        float shown=DshRendererVisualQaForm_Eval.GetTransitionForTesting(200,-1,out offset);
+        if (Math.Abs(shown-1f)>0.001f || Math.Abs(offset)>0.1f) throw new InvalidOperationException("Entrance should settle at 200ms.");
+        float held=DshRendererVisualQaForm_Eval.GetTransitionForTesting(1080,400,out offset);
+        if (Math.Abs(held-1f)>0.001f) throw new InvalidOperationException("Exit should hold for 680ms.");
+        float fading=DshRendererVisualQaForm_Eval.GetTransitionForTesting(1195,400,out offset);
+        if (Math.Abs(fading-0.5f)>0.03f || Math.Abs(offset+2f)>0.2f) throw new InvalidOperationException("Exit should smoothly fade and lift over 230ms.");
+        float gone=DshRendererVisualQaForm_Eval.GetTransitionForTesting(1310,400,out offset);
+        if (Math.Abs(gone)>0.001f || Math.Abs(offset+4f)>0.1f) throw new InvalidOperationException("Exit fade should finish at 910ms.");
+    }
+    public static void Render(bool dark, float scale, string manifest, string output, int frameIndex) {
         DshRendererVisualQaConfig.Dark = dark;
         DshRendererVisualQaConfig.Scale = scale;
         Exception failure = null;
         Thread thread = new Thread(delegate() {
             DshRendererVisualQaForm_Eval form = null;
             try {
-                form = new DshRendererVisualQaForm_Eval("DeepSeek Harness", "再见", "", mascot);
-                if (form.ClientSize.Width != (int)Math.Round(420f * scale) ||
-                    form.ClientSize.Height != (int)Math.Round(370f * scale))
+                form = new DshRendererVisualQaForm_Eval("DeepSeek Harness", "再见", "", manifest);
+                if (form.ClientSize.Width != (int)Math.Round(380f * scale) ||
+                    form.ClientSize.Height != (int)Math.Round(330f * scale))
                     throw new InvalidOperationException("Unexpected scaled form dimensions: " + form.ClientSize);
-                form.ExportFrameForTesting(output, angle);
+                form.ExportFrameForTesting(output, frameIndex, true);
                 using (Bitmap bitmap = new Bitmap(output)) {
                     if (bitmap.GetPixel(0, 0).A != 0 || bitmap.GetPixel(bitmap.Width-1, bitmap.Height-1).A != 0)
                         throw new InvalidOperationException("Window corners must remain fully transparent.");
                     int opaqueMascot = 0, bubbleInk = 0;
-                    Rectangle mascotBounds = new Rectangle((int)(145*scale), (int)(140*scale), (int)(270*scale), (int)(220*scale));
-                    Rectangle bubble = new Rectangle((int)(22*scale), (int)(32*scale), (int)(140*scale), (int)(65*scale));
+                    Rectangle mascotBounds = new Rectangle((int)(95*scale), (int)(22*scale), (int)(275*scale), (int)(300*scale));
+                    Rectangle bubble = new Rectangle((int)(31*scale), (int)(105*scale), (int)(108*scale), (int)(48*scale));
                     for (int y=mascotBounds.Top; y<Math.Min(bitmap.Height,mascotBounds.Bottom); y+=2)
                         for (int x=mascotBounds.Left; x<Math.Min(bitmap.Width,mascotBounds.Right); x+=2)
                             if (bitmap.GetPixel(x,y).A > 220) opaqueMascot++;
@@ -53,38 +74,67 @@ public static class DshRendererVisualQaDriver {
         thread.SetApartmentState(ApartmentState.STA); thread.Start(); thread.Join();
         if (failure != null) throw new InvalidOperationException("Visual QA failed.", failure);
     }
-    public static void CompareWaveFrames(string first, string second, float scale) {
+    public static void CompareAnimationFrames(string first, string second, float scale) {
         using (Bitmap a = new Bitmap(first)) using (Bitmap b = new Bitmap(second)) {
             int changed = 0;
-            Rectangle hand = new Rectangle((int)(160*scale), (int)(155*scale), (int)(65*scale), (int)(72*scale));
-            for (int y=hand.Top; y<Math.Min(a.Height,hand.Bottom); y++) for (int x=hand.Left; x<Math.Min(a.Width,hand.Right); x++) {
+            Rectangle figure = new Rectangle((int)(95*scale), (int)(22*scale), (int)(275*scale), (int)(302*scale));
+            for (int y=figure.Top; y<Math.Min(a.Height,figure.Bottom); y++) for (int x=figure.Left; x<Math.Min(a.Width,figure.Right); x++) {
                 Color p=a.GetPixel(x,y), q=b.GetPixel(x,y);
                 if (Math.Abs(p.A-q.A)+Math.Abs(p.R-q.R)+Math.Abs(p.G-q.G)+Math.Abs(p.B-q.B) > 70) changed++;
             }
-            if (changed < 60) throw new InvalidOperationException("Wave hand did not visibly change position (changed pixels=" + changed + ").");
+            if (changed < 200) throw new InvalidOperationException("Selected source frames do not show a visible animation change (changed pixels=" + changed + ").");
         }
     }
 }
 '@
 $source = $source.Replace('public sealed class DshRendererVisualQaForm_Eval', $qaPrefix + 'public sealed class DshRendererVisualQaForm_Eval')
 $source = $source + [Environment]::NewLine + $qaDriver
-Add-Type -TypeDefinition $source -ReferencedAssemblies @('System.Windows.Forms.dll', 'System.Drawing.dll')
-$mascot = Join-Path $assetRoot 'whale-maid-goodbye.png'
+Add-Type -TypeDefinition $source -ReferencedAssemblies @('System.Windows.Forms.dll', 'System.Drawing.dll', $webExtensionsPath)
+[DshRendererVisualQaDriver]::ValidateTransitions()
+Write-Output 'PASS 200ms entrance and 680ms hold/230ms exit easing.'
+$animationRoot = Join-Path $assetRoot 'video-goodbye'
+$manifest = Join-Path $animationRoot 'animation.json'
+if (-not (Test-Path -LiteralPath $manifest)) { throw "Animation manifest not found: $manifest" }
+$manifestData = Get-Content -LiteralPath $manifest -Raw -Encoding UTF8 | ConvertFrom-Json
+$frameCount = [int]$manifestData.frameCount
+if ($frameCount -lt 1) { throw 'Animation manifest frameCount must be positive.' }
 foreach ($case in @(
     @{ Name = 'light-100'; Dark = $false; Scale = 1.0 },
     @{ Name = 'dark-100'; Dark = $true; Scale = 1.0 },
     @{ Name = 'light-150'; Dark = $false; Scale = 1.5 },
     @{ Name = 'dark-150'; Dark = $true; Scale = 1.5 }
 )) {
-    $left = Join-Path $artifactDir ('goodbye-' + $case.Name + '.png')
-    $right = Join-Path $artifactDir ('goodbye-' + $case.Name + '-wave.png')
-    [DshRendererVisualQaDriver]::Render($case.Dark, [single]$case.Scale, $mascot, $left, -16)
-    [DshRendererVisualQaDriver]::Render($case.Dark, [single]$case.Scale, $mascot, $right, 16)
-    [DshRendererVisualQaDriver]::CompareWaveFrames($left, $right, [single]$case.Scale)
-    Write-Output ("PASS {0}: transparent canvas, goodbye bubble, mascot bounds, and visible hand wave" -f $case.Name)
+    $indexes = @(0, [int][Math]::Floor(($frameCount - 1) / 2), ($frameCount - 1))
+    $paths = @()
+    for ($i=0; $i -lt $indexes.Count; $i++) {
+        $output = Join-Path $artifactDir ('video-goodbye-' + $case.Name + '-frame-' + $indexes[$i] + '.png')
+        [DshRendererVisualQaDriver]::Render($case.Dark, [single]$case.Scale, $manifest, $output, [int]$indexes[$i])
+        $paths += $output
+    }
+    [DshRendererVisualQaDriver]::CompareAnimationFrames($paths[0], $paths[1], [single]$case.Scale)
+    Write-Output ("PASS {0}: frames 0/{1}/{2}, alpha canvas, goodbye bubble and visible source motion" -f $case.Name, $indexes[1], $indexes[2])
 }
-Copy-Item -LiteralPath (Join-Path $artifactDir 'goodbye-light-100.png') -Destination (Join-Path $artifactDir 'exit-window-wave-left.png') -Force
-Copy-Item -LiteralPath (Join-Path $artifactDir 'goodbye-light-100-wave.png') -Destination (Join-Path $artifactDir 'exit-window-wave-right.png') -Force
+$previewSource = Join-Path $artifactDir 'video-goodbye-light-100-frame-0.png'
+$previewComposite = Join-Path $artifactDir 'video-goodbye-preview-light.png'
+$previewDarkSource = Join-Path $artifactDir 'video-goodbye-dark-100-frame-0.png'
+$previewDarkComposite = Join-Path $artifactDir 'video-goodbye-preview-dark.png'
+Add-Type -AssemblyName System.Drawing
+foreach ($compositeCase in @(
+    @{ Source = $previewSource; Output = $previewComposite; Backdrop = [System.Drawing.Color]::FromArgb(255, 246, 249, 253) },
+    @{ Source = $previewDarkSource; Output = $previewDarkComposite; Backdrop = [System.Drawing.Color]::FromArgb(255, 31, 34, 42) }
+)) {
+    $sourceBitmap = New-Object System.Drawing.Bitmap($compositeCase.Source)
+    $compositeBitmap = New-Object System.Drawing.Bitmap($sourceBitmap.Width, $sourceBitmap.Height, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+    $compositeGraphics = [System.Drawing.Graphics]::FromImage($compositeBitmap)
+    try {
+        $compositeGraphics.Clear($compositeCase.Backdrop)
+        $compositeGraphics.DrawImageUnscaled($sourceBitmap, 0, 0)
+        $compositeBitmap.Save($compositeCase.Output, [System.Drawing.Imaging.ImageFormat]::Png)
+    } finally {
+        $compositeGraphics.Dispose(); $compositeBitmap.Dispose(); $sourceBitmap.Dispose()
+    }
+    Write-Output ("PASS background composite preview: {0}" -f $compositeCase.Output)
+}
 
 Add-Type -TypeDefinition @'
 using System;
@@ -175,19 +225,22 @@ $animationDir = Join-Path $artifactDir 'gif-frames'
 New-Item -ItemType Directory -Path $animationDir -Force | Out-Null
 try {
     $frames = @()
-    for ($i = 0; $i -lt 12; $i++) {
-        $angle = [single](16 * [Math]::Sin(2 * [Math]::PI * $i / 12))
+    for ($i = 0; $i -lt $frameCount; $i++) {
         $framePath = Join-Path $animationDir ('frame-{0:D2}.png' -f $i)
-        [DshRendererVisualQaDriver]::Render($false, [single]1.0, $mascot, $framePath, $angle)
+        [DshRendererVisualQaDriver]::Render($false, [single]1.0, $manifest, $framePath, $i)
         $frames += $framePath
     }
-    $gifPath = Join-Path $artifactDir 'goodbye-animation.gif'
+    $gifPath = Join-Path $artifactDir 'video-goodbye-animation.gif'
     [DshGoodbyeGifExporter]::Compose($frames, $gifPath)
     Write-Output ("PASS animated preview: {0}" -f $gifPath)
 } finally {
-    $resolvedFrames = (Resolve-Path -LiteralPath $animationDir).Path
-    $resolvedArtifacts = (Resolve-Path -LiteralPath $artifactDir).Path.TrimEnd('\')
-    if ($resolvedFrames.StartsWith($resolvedArtifacts + '\', [StringComparison]::OrdinalIgnoreCase)) {
-        Remove-Item -LiteralPath $resolvedFrames -Recurse -Force
-    } else { throw "Refusing to remove animation frames outside artifacts: $resolvedFrames" }
+    if (-not $KeepFrames) {
+        $resolvedFrames = (Resolve-Path -LiteralPath $animationDir).Path
+        $resolvedArtifacts = (Resolve-Path -LiteralPath $artifactDir).Path.TrimEnd('\')
+        if ($resolvedFrames.StartsWith($resolvedArtifacts + '\', [StringComparison]::OrdinalIgnoreCase)) {
+            Remove-Item -LiteralPath $resolvedFrames -Recurse -Force
+        } else { throw "Refusing to remove animation frames outside artifacts: $resolvedFrames" }
+    } else {
+        Write-Output ("Kept lossless render frames: {0}" -f $animationDir)
+    }
 }

@@ -4,7 +4,7 @@ A [DeepSeek Harness](https://www.npmjs.com/package/@deepseek-ai/dsh) plugin that
 once the web UI stays disconnected past a short grace period, with an animated goodbye mascot on Windows.
 
 面向 Windows 的 DeepSeek Harness 插件：浏览器页面全部断开并持续超过宽限期（默认 5 秒）后，让 dsh 实例优雅退出。
-宽限期结束后出现透明背景的小鲸鱼角色，向你挥手告别；旁边的聊天气泡指向角色，只写“再见”。确认 dsh 进程结束后，告别动画约 1 秒后自动收起。无需点击确认。
+宽限期结束后出现透明背景的小鲸鱼角色，播放从源视频提取的眨眼、抬手和挥手动作；旁边的聊天气泡指向角色，只写“再见”。确认 dsh 进程结束后，告别动画约 1 秒后自动收起。无需点击确认。
 
 检测逻辑跑在 dsh 服务进程内，窗口由独立的 PowerShell 进程显示，并由一个临时 Node 托管进程陪伴运行，因此能在 dsh 结束后继续显示退出结果。两者均隐藏控制台，窗口结束后自动退出。窗口代码和素材均包含在本插件中，无需安装 `dsh-windows-launcher`。
 
@@ -29,7 +29,7 @@ dsh 在启动时会用 `engines.dsh` 校验插件；不在范围内会被整包�
 安装本次稳定版：
 
 ```powershell
-git clone --branch v0.2.1 https://github.com/xy-12177/dsh-auto-shutdown.git
+git clone --branch v0.2.2 https://github.com/xy-12177/dsh-auto-shutdown.git
 cd dsh-auto-shutdown
 dsh plugin --profile web add .
 ```
@@ -38,7 +38,7 @@ dsh plugin --profile web add .
 
 装完如果已经有 `dsh web` 在跑，先重启它，插件才会加载。
 
-也可以从 [GitHub Releases](https://github.com/xy-12177/dsh-auto-shutdown/releases/latest) 下载 ZIP 安装包，解压后进入 `dsh-auto-shutdown` 文件夹，执行 `dsh plugin --profile web add .`。安装目录同样需要保留。已有链接安装的用户可在原目录运行 `git fetch origin --tags`、`git checkout v0.2.1`，然后重启 dsh。
+也可以从 [GitHub Releases](https://github.com/xy-12177/dsh-auto-shutdown/releases/latest) 下载 ZIP 安装包，解压后进入 `dsh-auto-shutdown` 文件夹，执行 `dsh plugin --profile web add .`。安装目录同样需要保留。已有链接安装的用户可在原目录运行 `git fetch origin --tags`、`git checkout v0.2.2`，然后重启 dsh。
 
 版本变化见 [CHANGELOG.md](CHANGELOG.md)。
 
@@ -98,6 +98,12 @@ npm run test:visuals
 ```
 
 JS 测试模拟宿主、时钟和窗口交接；Windows 集成测试只使用一次性测试进程，不结束当前 dsh。视觉测试在内存中覆盖浅色/深色及 100%/150% 缩放，不修改系统主题或 DPI；截图位于 `tests/windows/artifacts/`。升级链接安装的插件后，重启 dsh 生效。
+
+## 视频动画素材
+
+当前素材来自 `生成Q版蓝发小女仆绿幕循环动画.mp4`。该文件实际带深蓝背景和前景键盘，处理时采用人物分割，并保留不被键盘遮挡的半身构图。动画按源视频 24fps 播放真实帧，54 帧往返循环约 2.25 秒。
+
+运行时仅加载 `lib/windows/video-goodbye/` 中的透明图集和元数据，无音频播放，也无需 Python、分割模型或视频解码器。素材来源、处理方法和开发期重建命令见 [mascot-source.md](lib/windows/mascot-source.md)。
 
 ## 说明
 

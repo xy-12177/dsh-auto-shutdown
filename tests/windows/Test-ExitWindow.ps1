@@ -9,9 +9,12 @@ $sourceRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..\lib\windows')).Path
 $tempRoot = Join-Path $env:TEMP ('退出窗口 集成测试 ' + [guid]::NewGuid().ToString('N'))
 $helperRoot = Join-Path $tempRoot '插件 路径 带空格'
 New-Item -ItemType Directory -Path $helperRoot -Force | Out-Null
+$helperAnimationRoot = Join-Path $helperRoot 'video-goodbye'
+New-Item -ItemType Directory -Path $helperAnimationRoot -Force | Out-Null
 Copy-Item -LiteralPath (Join-Path $sourceRoot 'exit-window.ps1'),
-    (Join-Path $sourceRoot 'renderer.cs'),
-    (Join-Path $sourceRoot 'whale-maid-goodbye.png') -Destination $helperRoot
+    (Join-Path $sourceRoot 'renderer.cs') -Destination $helperRoot
+Copy-Item -LiteralPath (Join-Path $sourceRoot 'video-goodbye\animation.json'),
+    (Join-Path $sourceRoot 'video-goodbye\atlas.png') -Destination $helperAnimationRoot
 $helperPath = Join-Path $helperRoot 'exit-window.ps1'
 
 Add-Type -TypeDefinition @"
@@ -84,10 +87,13 @@ public static class ExitWindowTestProbe {
         Rect wr, cr; GetWindowRect(h, out wr); GetClientRect(h, out cr);
         return String.Format("window={0}x{1}, client={2}x{3}", wr.Right-wr.Left, wr.Bottom-wr.Top, cr.Right-cr.Left, cr.Bottom-cr.Top);
     }
+    public static Rect WindowBounds(IntPtr h) {
+        Rect rect; if (!GetWindowRect(h, out rect)) throw new InvalidOperationException("GetWindowRect failed."); return rect;
+    }
     public static void ValidateLayeredWindow(IntPtr h) {
         Rect rect; if (!GetWindowRect(h, out rect)) throw new InvalidOperationException("GetWindowRect failed.");
         int width = rect.Right - rect.Left, height = rect.Bottom - rect.Top;
-        if (width < 380 || height < 330 || Math.Abs((float)width / height - 420f / 370f) > 0.08f)
+        if (width < 380 || height < 330 || Math.Abs((float)width / height - 380f / 330f) > 0.08f)
             throw new InvalidOperationException("Unexpected DPI-aware layered window bounds: " + Dimensions(h));
         if ((GetWindowLongPtr(h, -20).ToInt64() & 0x00080000L) == 0)
             throw new InvalidOperationException("The goodbye HWND is not a per-pixel layered window.");
@@ -187,6 +193,15 @@ try {
     if ((Read-LineWithTimeout $helper) -cne 'READY') { throw 'Expected READY as the first protocol line.' }
     $hwnd = Wait-VisibleWindow $helper
     if ([ExitWindowTestProbe]::Title($hwnd) -ne 'DeepSeek Harness') { throw 'The visible window title did not match.' }
+    $entryBounds = [ExitWindowTestProbe]::WindowBounds($hwnd)
+    Start-Sleep -Milliseconds 350
+    $settledBounds = [ExitWindowTestProbe]::WindowBounds($hwnd)
+    $windowScale = ($entryBounds.Right - $entryBounds.Left) / 380.0
+    $entryShift = [Math]::Abs($settledBounds.Top - $entryBounds.Top) / $windowScale
+    if ($entryShift -gt 8.1) { throw "Entrance animation drifted $entryShift logical pixels from its fixed anchor." }
+    Start-Sleep -Milliseconds 200
+    $stableBounds = [ExitWindowTestProbe]::WindowBounds($hwnd)
+    if ([Math]::Abs($stableBounds.Top - $settledBounds.Top) -gt 1) { throw 'The overlay continued to drift after its entrance settled.' }
     Write-Output ("Live helper window " + [ExitWindowTestProbe]::Dimensions($hwnd))
     [ExitWindowTestProbe]::ValidateLayeredWindow($hwnd)
     $helper.StandardInput.WriteLine('COMMIT')
@@ -385,7 +400,7 @@ session = createExitWindow({
     $cancelNode.Dispose(); $cancelBootstrap.Dispose(); $cancelHelper.Dispose()
 
     Write-Output "PASS: direct and Node/bootstrap ready/commit handoff, pipe release after COMMITTED, parent-still-running behavior, successful parent exit, pre-COMMIT EOF and parent exit, cancellation subtree cleanup, short max lifetime, Preview completion, and Chinese/space-containing helper path."
-    Write-Output ("UI preview frames and animation: " + (Join-Path $PSScriptRoot "artifacts\exit-window-wave-left.png") + " and goodbye-animation.gif")
+    Write-Output ("UI preview frames and animation: " + (Join-Path $PSScriptRoot "artifacts\video-goodbye-light-100-frame-0.png") + " and video-goodbye-animation.gif")
 } finally {
     foreach ($process in $owned) {
         try { $process.Refresh(); if (-not $process.HasExited) { $process.Kill(); [void]$process.WaitForExit(3000) } } catch { }

@@ -32,11 +32,13 @@ try {
 
     Add-Type -AssemblyName System.Windows.Forms
     Add-Type -AssemblyName System.Drawing
+    Add-Type -AssemblyName System.Web.Extensions
+    $jsonAssembly = [System.Web.Script.Serialization.JavaScriptSerializer].Assembly.Location
     $rendererPath = Join-Path $PSScriptRoot 'renderer.cs'
     $renderer = [System.IO.File]::ReadAllText($rendererPath, [System.Text.Encoding]::UTF8)
-    Add-Type -TypeDefinition $renderer -ReferencedAssemblies @('System.Windows.Forms.dll', 'System.Drawing.dll')
+    Add-Type -TypeDefinition $renderer -ReferencedAssemblies @('System.Windows.Forms.dll', 'System.Drawing.dll', $jsonAssembly)
 
-    $mascotPath = Join-Path $PSScriptRoot 'whale-maid-goodbye.png'
+    $mascotPath = Join-Path $PSScriptRoot 'video-goodbye\animation.json'
     if (-not [DshProgress]::Show('DeepSeek Harness', '再见', '', $mascotPath, $true)) {
         throw 'The exit window did not become visible within its startup timeout.'
     }

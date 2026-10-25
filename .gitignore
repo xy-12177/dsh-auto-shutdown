@@ -2,3 +2,5 @@ node_modules/
 *.tgz
 tests/windows/artifacts/
 release/
+__pycache__/
+pip-unpack-*/
