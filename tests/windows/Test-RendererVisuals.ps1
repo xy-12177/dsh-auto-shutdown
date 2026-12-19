@@ -50,23 +50,47 @@ public static class DshRendererVisualQaDriver {
                 if (form.ClientSize.Width != (int)Math.Round(380f * scale) ||
                     form.ClientSize.Height != (int)Math.Round(330f * scale))
                     throw new InvalidOperationException("Unexpected scaled form dimensions: " + form.ClientSize);
-                form.ExportFrameForTesting(output, frameIndex, true);
+                if (frameIndex == 0) {
+                    form.ExportTimeForTesting(output, 0, -1);
+                    using (Bitmap intro = new Bitmap(output)) {
+                        if (intro.GetPixel((int)(65*scale), (int)(115*scale)).A != 0 ||
+                            intro.GetPixel((int)(220*scale), (int)(157*scale)).A < 10)
+                            throw new InvalidOperationException("The mascot must appear before the bubble.");
+                    }
+                    form.ExportTimeForTesting(output, 1250, 300);
+                    using (Bitmap end = new Bitmap(output)) {
+                        if (end.GetPixel((int)(220*scale), (int)(157*scale)).A != 0 ||
+                            end.GetPixel((int)(65*scale), (int)(115*scale)).A != 0 ||
+                            end.GetPixel((int)(220*scale), (int)(278*scale)).A != 0)
+                            throw new InvalidOperationException("The mascot, water and bubble must fade together.");
+                    }
+                }
+                form.ExportFrameForTesting(output, frameIndex);
                 using (Bitmap bitmap = new Bitmap(output)) {
                     if (bitmap.GetPixel(0, 0).A != 0 || bitmap.GetPixel(bitmap.Width-1, bitmap.Height-1).A != 0)
                         throw new InvalidOperationException("Window corners must remain fully transparent.");
                     int opaqueMascot = 0, bubbleInk = 0;
-                    Rectangle mascotBounds = new Rectangle((int)(95*scale), (int)(22*scale), (int)(275*scale), (int)(300*scale));
-                    Rectangle bubble = new Rectangle((int)(31*scale), (int)(105*scale), (int)(108*scale), (int)(48*scale));
+                    Rectangle mascotBounds = new Rectangle((int)(165*scale), (int)(125*scale), (int)(100*scale), (int)(110*scale));
+                    Rectangle bubble = new Rectangle((int)(39*scale), (int)(94*scale), (int)(75*scale), (int)(42*scale));
                     for (int y=mascotBounds.Top; y<Math.Min(bitmap.Height,mascotBounds.Bottom); y+=2)
                         for (int x=mascotBounds.Left; x<Math.Min(bitmap.Width,mascotBounds.Right); x+=2)
                             if (bitmap.GetPixel(x,y).A > 220) opaqueMascot++;
                     for (int y=bubble.Top; y<Math.Min(bitmap.Height,bubble.Bottom); y+=1)
                         for (int x=bubble.Left; x<Math.Min(bitmap.Width,bubble.Right); x+=1) {
                             Color c = bitmap.GetPixel(x,y);
-                            if (c.A > 220 && c.B > c.R + 12 && c.B > c.G + 3) bubbleInk++;
+                            if (c.A > 220 && (dark ? c.R > 205 : c.R < 95)) bubbleInk++;
                         }
-                    if (opaqueMascot < 300) throw new InvalidOperationException("Mascot is missing or cropped.");
-                    if (bubbleInk < 20) throw new InvalidOperationException("The goodbye bubble text was not rendered.");
+                    if (opaqueMascot < 2000*scale*scale) throw new InvalidOperationException("Mascot is missing or cropped.");
+                    if (bubbleInk < 260*scale*scale) throw new InvalidOperationException("Goodbye lettering has insufficient contrast.");
+                    Color water = bitmap.GetPixel((int)(220*scale), (int)(278*scale));
+                    if (water.A < 245 || water.B < 175 || water.R > 190)
+                        throw new InvalidOperationException("Missing foreground wave.");
+                    for (int y=(int)(264*scale); y<(int)(283*scale); y++)
+                        for (int x=(int)(325*scale); x<(int)(355*scale); x++) {
+                            Color c = bitmap.GetPixel(x,y);
+                            if (c.A > 100 && c.B < 160)
+                                throw new InvalidOperationException("Cropped hair visible through the crest.");
+                        }
                 }
             } catch (Exception ex) { failure = ex; }
             finally { if (form != null) form.Dispose(); }
@@ -77,7 +101,7 @@ public static class DshRendererVisualQaDriver {
     public static void CompareAnimationFrames(string first, string second, float scale) {
         using (Bitmap a = new Bitmap(first)) using (Bitmap b = new Bitmap(second)) {
             int changed = 0;
-            Rectangle figure = new Rectangle((int)(95*scale), (int)(22*scale), (int)(275*scale), (int)(302*scale));
+            Rectangle figure = new Rectangle((int)(110*scale), (int)(204*scale), (int)(56*scale), (int)(41*scale));
             for (int y=figure.Top; y<Math.Min(a.Height,figure.Bottom); y++) for (int x=figure.Left; x<Math.Min(a.Width,figure.Right); x++) {
                 Color p=a.GetPixel(x,y), q=b.GetPixel(x,y);
                 if (Math.Abs(p.A-q.A)+Math.Abs(p.R-q.R)+Math.Abs(p.G-q.G)+Math.Abs(p.B-q.B) > 70) changed++;
@@ -101,8 +125,12 @@ if ($frameCount -lt 1) { throw 'Animation manifest frameCount must be positive.'
 foreach ($case in @(
     @{ Name = 'light-100'; Dark = $false; Scale = 1.0 },
     @{ Name = 'dark-100'; Dark = $true; Scale = 1.0 },
+    @{ Name = 'light-125'; Dark = $false; Scale = 1.25 },
+    @{ Name = 'dark-125'; Dark = $true; Scale = 1.25 },
     @{ Name = 'light-150'; Dark = $false; Scale = 1.5 },
-    @{ Name = 'dark-150'; Dark = $true; Scale = 1.5 }
+    @{ Name = 'dark-150'; Dark = $true; Scale = 1.5 },
+    @{ Name = 'light-200'; Dark = $false; Scale = 2.0 },
+    @{ Name = 'dark-200'; Dark = $true; Scale = 2.0 }
 )) {
     $indexes = @(0, [int][Math]::Floor(($frameCount - 1) / 2), ($frameCount - 1))
     $paths = @()
@@ -178,14 +206,14 @@ public static class DshGoodbyeGifExporter {
                     for (int x=0;x<bitmap.Width;x++) {
                         int p=x*4, b=row[p], g=row[p+1], r=row[p+2], a=row[p+3];
                         if (a < 100) pixels[y*bitmap.Width+x]=0;
-                        else { int index=1 | ((r>>5)<<5) | ((g>>5)<<2) | (b>>6); pixels[y*bitmap.Width+x]=(byte)index; }
+                        else { int index=((r>>5)<<5) | ((g>>5)<<2) | (b>>6); pixels[y*bitmap.Width+x]=(byte)Math.Max(1,index); }
                     }
                 }
                 return pixels;
             } finally { bitmap.UnlockBits(data); }
         }
     }
-    public static void Compose(string[] framePaths, string output) {
+    public static void Compose(string[] framePaths, string output, double fps) {
         if (framePaths == null || framePaths.Length < 2) throw new ArgumentException("At least two frames are required.");
         using (Bitmap dimensions = new Bitmap(framePaths[0])) using (BinaryWriter writer = new BinaryWriter(File.Create(output))) {
             int width=dimensions.Width,height=dimensions.Height;
@@ -196,9 +224,14 @@ public static class DshGoodbyeGifExporter {
                 else { writer.Write((byte)(((i>>5)&7)*255/7)); writer.Write((byte)(((i>>2)&7)*255/7)); writer.Write((byte)((i&3)*255/3)); }
             }
             writer.Write(new byte[] { 0x21,0xFF,0x0B }); writer.Write(System.Text.Encoding.ASCII.GetBytes("NETSCAPE2.0")); writer.Write(new byte[] { 3,1,0,0,0 });
+            int ticks = 0, frameNumber = 0;
             foreach (string path in framePaths) {
                 byte[] pixels=ReadIndices(path,width,height), compressed=Compress(pixels);
-                writer.Write(new byte[] { 0x21,0xF9,4,9,8,0,0,0 }); // transparency, disposal=background, 80ms
+                int next = (int)Math.Round(++frameNumber * 100.0 / fps);
+                writer.Write(new byte[] { 0x21,0xF9,4,9 });
+                writer.Write((ushort)(next - ticks));
+                writer.Write((ushort)0);
+                ticks = next;
                 writer.Write((byte)0x2C); writer.Write((ushort)0); writer.Write((ushort)0); writer.Write((ushort)width); writer.Write((ushort)height); writer.Write((byte)0);
                 writer.Write((byte)8); WriteBlocks(writer,compressed);
             }
@@ -231,7 +264,7 @@ try {
         $frames += $framePath
     }
     $gifPath = Join-Path $artifactDir 'video-goodbye-animation.gif'
-    [DshGoodbyeGifExporter]::Compose($frames, $gifPath)
+    [DshGoodbyeGifExporter]::Compose($frames, $gifPath, [double]$manifestData.framesPerSecond)
     Write-Output ("PASS animated preview: {0}" -f $gifPath)
 } finally {
     if (-not $KeepFrames) {

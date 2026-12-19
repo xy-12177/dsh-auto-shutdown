@@ -10,8 +10,9 @@ The footage contains a blue background, graphics and a foreground keyboard,
 not a green screen. Frames 16 through 43 contain the useful eye/hand movement.
 The runtime sequence plays these original frames forward and then backward,
 excluding duplicate endpoints: 54 frames at 24fps (2.25 seconds).
-The loop is rotated by four frames so the initial source frame is 20,
-leading with an open-eyed greeting while retaining all original frames.
+The stored loop is rotated by four frames, so atlas cell 0 is source frame 20.
+Playback starts four cells earlier, at source frame 16, to synchronize the
+opening eyes and raised palm with the speech bubble.
 The fixed half-body crop ends above the occluding keyboard. A 24-source-pixel
 smooth alpha transition and a shallow 16-pixel side lift soften the lower edge;
 no occluded anatomy is generated.
@@ -33,6 +34,8 @@ model above, then run:
 python tools/prepare_goodbye_video.py --source 'path/to/input.mp4' --model 'path/to/isnetis.onnx' --output lib/windows/video-goodbye
 ```
 
-Rendering uses only the preprocessed frames. The old per-hand rotation is
-not applied to the video animation. Attribution for reused launcher-derived
-window code remains in the adjacent LICENSE file.
+The renderer uses the original poses with a fixed aspect ratio. It outlines
+each pose at atlas resolution, draws the moving waterline over the lower
+edge and animates the bubble separately. On exit it moves the whole portrait
+behind the wave. Attribution for reused launcher-derived window code remains
+in the adjacent LICENSE file.

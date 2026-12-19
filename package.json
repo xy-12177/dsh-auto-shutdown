@@ -1,6 +1,6 @@
 {
   "name": "dsh-auto-shutdown",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "Automatically shut down DSH with a transparent video-derived goodbye animation on Windows.",
   "type": "module",
   "scripts": {
@@ -23,7 +23,7 @@
   },
   "homepage": "https://github.com/xy-12177/dsh-auto-shutdown#readme",
   "engines": {
-    "dsh": ">=0.2.1-rc.1 <0.3.0-0",
+    "dsh": ">=0.2.1-rc.1 <0.4.0-0",
     "node": "^22.19.0 || >=24.0.0"
   },
   "main": "lib/index.js",
@@ -48,7 +48,8 @@
     },
     "compatibility": {
       "dshReleases": {
-        "0.2.1-rc.2": "compatible"
+        "0.2.1-rc.2": "compatible",
+        "0.3.0-rc.2": "compatible"
       }
     }
   }

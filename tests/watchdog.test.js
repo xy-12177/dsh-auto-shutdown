@@ -8,7 +8,7 @@ function fixture(config = {}, extra = {}) {
 	const timers = [];
 	let tick, dispose, time = 0, exits = 0, forced = 0, cleared = false;
 	const ctx = {
-		get: (key) => key === "typertGateway" ? { remoteEventClients: clients } : () => {
+		get: (key) => key === "typertGateway" ? (extra.gateway ?? { remoteEventClients: clients }) : () => {
 			exits++;
 			if (extra.throwExit) throw new Error("disposal failure");
 			if (extra.rejectExit) return Promise.reject(new Error("disposal failure"));
@@ -45,6 +45,28 @@ test("configuration preserves bounds and boolean spellings, including the new sw
 	assert.equal(resolveConfig({ pollMs: 1 }).pollMs, 100);
 	assert.equal(resolveConfig({ disconnectGraceMs: Infinity }).disconnectGraceMs, 5000);
 	assert.equal(resolveConfig({ disconnectGraceMs: -1 }).disconnectGraceMs, 0);
+});
+
+test("a live page at plugin activation counts even if it closes before the first poll", () => {
+	const gateway = { live: true, hasLiveClient() { return this.live; } };
+	const f = fixture({ disconnectGraceMs: 0 }, { gateway });
+	gateway.live = false;
+	f.poll();
+	assert.equal(f.windows.length, 1);
+	gateway.live = true;
+	f.windows[0].callbacks.onReady();
+	assert.equal(f.windows[0].cancels, 1);
+	assert.equal(f.exits, 0);
+});
+
+test("owner disconnect does not close the host while a viewer stream is still open", () => {
+	const gateway = { hasLiveClient: () => false, remoteEventClients: new Map([["viewer", {}]]) };
+	const f = fixture({ disconnectGraceMs: 0 }, { gateway });
+	f.poll();
+	assert.equal(f.windows.length, 0);
+	gateway.remoteEventClients.clear();
+	f.poll();
+	assert.equal(f.windows.length, 1);
 });
 
 test("never connected stays alive; multiple clients must all disconnect", () => {
